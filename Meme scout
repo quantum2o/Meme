@@ -1,0 +1,86 @@
+# meme_scout.py
+import os, requests, logging
+from datetime import datetime, timezone
+
+# Read Telegram bot info from GitHub Secrets
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+
+COINGECKO_BASE = "https://api.coingecko.com/api/v3"
+
+# 🔧 Tune these for your alert sensitivity
+MIN_VOLUME_USD = 10000      # alert if 24h volume > $10k
+MIN_PRICE_CHANGE_PCT = 20   # alert if price +20% or more
+
+def send_telegram(text):
+    """Send alert message to your Telegram"""
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        logging.warning("Missing Telegram secrets.")
+        return
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+        payload = {"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"}
+        requests.post(url, data=payload, timeout=10)
+    except Exception as e:
+        logging.warning(f"Telegram send failed: {e}")
+
+def get_trending():
+    """Get trending coins from CoinGecko"""
+    try:
+        r = requests.get(f"{COINGECKO_BASE}/search/trending", timeout=10)
+        r.raise_for_status()
+        data = r.json().get("coins", [])
+        return [c["item"]["id"] for c in data if "item" in c]
+    except Exception as e:
+        logging.warning(f"Error fetching trending: {e}")
+        return []
+
+def get_market_data(coin_id):
+    """Fetch price + volume data"""
+    try:
+        params = {"vs_currency": "usd", "ids": coin_id, "sparkline": "false"}
+        r = requests.get(f"{COINGECKO_BASE}/coins/markets", params=params, timeout=10)
+        r.raise_for_status()
+        j = r.json()[0]
+        return {
+            "id": j["id"],
+            "name": j["name"],
+            "symbol": j["symbol"],
+            "price": j["current_price"],
+            "change": j["price_change_percentage_24h"],
+            "volume": j["total_volume"],
+            "link": f"https://www.coingecko.com/en/coins/{j['id']}"
+        }
+    except Exception as e:
+        logging.warning(f"Error getting data for {coin_id}: {e}")
+        return None
+
+def analyze():
+    trending = get_trending()
+    if not trending:
+        print("No trending coins right now.")
+        return
+
+    for coin in trending:
+        data = get_market_data(coin)
+        if not data:
+            continue
+
+        vol = data["volume"] or 0
+        chg = data["change"] or 0
+
+        if vol > MIN_VOLUME_USD or chg > MIN_PRICE_CHANGE_PCT:
+            msg = (
+                f"🚀 <b>New Meme Candidate</b>\n"
+                f"{data['name']} ({data['symbol'].upper()})\n"
+                f"💰 ${data['price']}\n"
+                f"📈 {chg:.1f}% in 24h\n"
+                f"💦 Volume: ${int(vol):,}\n"
+                f"🔗 {data['link']}\n"
+                f"⏰ {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
+            )
+            print("Alert:", data["name"])
+            send_telegram(msg)
+
+if __name__ == "__main__":
+    analyze()
